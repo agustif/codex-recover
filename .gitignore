@@ -1,0 +1,42 @@
+node_modules/
+
+# Build, package, and runtime output
+dist/
+build/
+coverage/
+*.tsbuildinfo
+
+# Recovery artifacts can contain private code or secrets.
+*.zip
+*.tgz
+recovered/
+recovered-*/
+codex-recover-*.zip
+
+# Local logs and coordination artifacts.
+*.log
+progress.log
+
+# Local indexes and sqlite sidecars.
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+
+# Environment, credentials, and machine-local config.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# OS/editor noise.
+.DS_Store
+.idea/
+.vscode/

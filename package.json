@@ -1,0 +1,52 @@
+{
+  "name": "codex-recover",
+  "version": "0.1.0",
+  "description": "Recover disappeared files from local Codex conversation rollouts.",
+  "type": "module",
+  "bin": {
+    "codex-recover": "bin/codex-recover"
+  },
+  "files": [
+    "bin",
+    "src",
+    "docs",
+    "README.md",
+    "SPEC.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit && bun test",
+    "test": "bun test",
+    "cli": "bun src/main.ts",
+    "pack:dry": "npm pack --dry-run"
+  },
+  "keywords": [
+    "codex",
+    "recovery",
+    "cli",
+    "bun",
+    "effect"
+  ],
+  "homepage": "https://github.com/agustif/codex-recover#readme",
+  "bugs": {
+    "url": "https://github.com/agustif/codex-recover/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agustif/codex-recover.git"
+  },
+  "license": "MIT",
+  "author": "agustif",
+  "engines": {
+    "bun": ">=1.3.0"
+  },
+  "dependencies": {
+    "@effect/platform-bun": "4.0.0-beta.64",
+    "effect": "4.0.0-beta.64",
+    "fflate": "^0.8.2"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.3",
+    "typescript": "^5.9.3"
+  }
+}
