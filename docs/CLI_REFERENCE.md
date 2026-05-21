@@ -280,8 +280,11 @@ Target inputs:
 Flags:
 
 - `--out string`: output zip path. Defaults to `codex-recover-<timestamp>.zip`.
+- `--mode compact|maximal`: `compact` writes the best final state per path; `maximal` also writes timestamped version snapshots and version metadata. Default: `compact`.
 - `--include-children`: include spawned/sub-agent child threads.
 - `--paths string`: comma-separated path filters.
+- `--since string`: with `--mode maximal`, include only version snapshots at or after this parseable timestamp. Final file replay still processes the whole selected rollout.
+- `--until string`: with `--mode maximal`, include only version snapshots at or before this parseable timestamp. Final file replay still processes the whole selected rollout.
 - `--use-live-base`: replay patch-only updates against current disk bytes when patch context matches.
 - `--cwd string`: restrict thread resolution/discovery by cwd.
 - `--no-archived`
@@ -294,6 +297,8 @@ Examples:
 codex-recover recover <thread-id> --out recovered.zip
 codex-recover recover <thread-id> --include-children --use-live-base --out recovered.zip
 codex-recover recover <thread-id> --paths 'src/a.ts,src/b.ts' --out recovered-paths.zip
+codex-recover recover <thread-id> --mode maximal --out recovered-maximal.zip
+codex-recover recover <thread-id> --mode maximal --since 2026-05-21T02:20:00Z --until 2026-05-21T02:40:00Z --out recovered-slice.zip
 codex-recover recover --targets <thread-a>,<thread-b> --out recovered-many.zip
 codex-recover recover --from-file threads.txt --include-children --out recovered-from-list.zip
 ```
@@ -305,6 +310,7 @@ README.md
 manifest/
   threads.json
   files.json
+  versions.json
   evidence.jsonl
   parse-errors.jsonl
   unresolved-mutations.jsonl
@@ -312,7 +318,10 @@ recovered/
   exact/
   partial/
 patches/
+versions/
 ```
+
+`manifest/versions.json` and `versions/` are populated by `--mode maximal`. They preserve each recoverable snapshot in tool-call order, including add-file bodies, replayed update results, shell writes/appends/reads, patch-only update text, delete markers, and unresolved mutation markers. Version `--since` / `--until` filters apply only to version snapshots; compact final-state recovery and evidence replay remain complete.
 
 Statuses:
 

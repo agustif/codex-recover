@@ -33,6 +33,7 @@ const readme = (result: RecoveryResult): string => `# Codex Recovery Output
 
 Threads: ${result.threads.length}
 Files: ${result.files.length}
+Version snapshots: ${result.versions.length}
 Exact files: ${result.files.filter((file) => file.status === "exact").length}
 Partial files: ${result.files.filter((file) => file.status === "partial").length}
 Patch-only files: ${result.files.filter((file) => file.status === "patch_only").length}
@@ -43,6 +44,7 @@ Parse errors: ${result.parseErrors.length}
 Recovered exact file bytes are under recovered/exact/.
 Recovered partial observations are under recovered/partial/.
 Patch-only evidence is under patches/.
+Maximal recovery timelines, when requested, are under versions/ and manifest/versions.json.
 See manifest/files.json and manifest/evidence.jsonl for provenance.
 `
 
@@ -52,11 +54,18 @@ const manifestFiles = (result: RecoveryResult) =>
     patchCount: patchTexts.length
   }))
 
+const manifestVersions = (result: RecoveryResult) =>
+  result.versions.map(({ content: _content, ...version }) => ({
+    ...version,
+    hasContent: _content !== undefined
+  }))
+
 export const buildRecoveryZip = (result: RecoveryResult): Uint8Array => {
   const entries: Record<string, Uint8Array> = {
     "README.md": strToU8(readme(result)),
     "manifest/threads.json": json(result.threads),
     "manifest/files.json": json(manifestFiles(result)),
+    "manifest/versions.json": json(manifestVersions(result)),
     "manifest/evidence.jsonl": strToU8(`${result.evidence.map((record) => JSON.stringify(record)).join("\n")}\n`),
     "manifest/parse-errors.jsonl": strToU8(`${result.parseErrors.map((record) => JSON.stringify(record)).join("\n")}\n`),
     "manifest/unresolved-mutations.jsonl": strToU8(
@@ -71,6 +80,12 @@ export const buildRecoveryZip = (result: RecoveryResult): Uint8Array => {
     file.patchTexts.forEach((patchText, index) => {
       entries[`patches/${safeZipSegment(file.path)}/${index + 1}.patch`] = strToU8(patchText)
     })
+  }
+
+  for (const version of result.versions) {
+    if (version.content !== undefined && version.safeZipPath !== null) {
+      entries[version.safeZipPath] = strToU8(version.content)
+    }
   }
 
   return zipSync(entries, { level: 6 })
