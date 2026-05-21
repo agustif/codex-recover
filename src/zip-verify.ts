@@ -51,6 +51,13 @@ interface ManifestFile {
   readonly sha256: string | null
 }
 
+interface ManifestVersion {
+  readonly path: string
+  readonly safeZipPath: string | null
+  readonly status: string
+  readonly sha256: string | null
+}
+
 export const verifyRecoveryZip = (zipPath: string, bytes: Uint8Array): ZipVerifyReport => {
   const errors: Array<string> = []
   let entries: Record<string, Uint8Array>
@@ -95,6 +102,25 @@ export const verifyRecoveryZip = (zipPath: string, bytes: Uint8Array): ZipVerify
         continue
       }
       checkedContent += 1
+    }
+  }
+
+  if (entries["manifest/versions.json"] !== undefined) {
+    const versions = parseJsonEntry<ReadonlyArray<ManifestVersion>>(entries, "manifest/versions.json", errors) ?? []
+    for (const version of versions) {
+      if (version.sha256 !== null && version.safeZipPath !== null) {
+        const content = entries[version.safeZipPath]
+        if (content === undefined) {
+          errors.push(`missing version content for ${version.path}: ${version.safeZipPath}`)
+          continue
+        }
+        const actual = sha256Text(strFromU8(content))
+        if (actual !== version.sha256) {
+          errors.push(`version sha256 mismatch for ${version.path}: expected ${version.sha256}, got ${actual}`)
+          continue
+        }
+        checkedContent += 1
+      }
     }
   }
 

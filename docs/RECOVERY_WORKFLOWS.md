@@ -93,7 +93,37 @@ Use this when:
 - child/sub-agent work may contain additional edits
 - you want the full evidence manifest
 
-## 6. Recover Only Specific Paths
+## 6. Recover The Full Version Timeline
+
+When the final recovered file is not enough because later agent work overwrote, reverted, or simplified earlier useful code, use maximal mode:
+
+```bash
+codex-recover recover <thread-id> \
+  --include-children \
+  --mode maximal \
+  --out recovered-maximal.zip
+
+codex-recover verify recovered-maximal.zip
+```
+
+Maximal mode keeps the normal final-state recovery layout and additionally writes:
+
+- `manifest/versions.json`: every captured version snapshot with timestamp, line number, tool call, operation, status, confidence, hash, and patch-only text when applicable.
+- `versions/<safe-path>/...`: timestamped content snapshots for exact and partial versions.
+
+Use timestamp slices when you know the good work happened during a smaller window:
+
+```bash
+codex-recover recover <thread-id> \
+  --mode maximal \
+  --since 2026-05-21T02:20:00Z \
+  --until 2026-05-21T02:40:00Z \
+  --out recovered-window.zip
+```
+
+The `--since` and `--until` filters only limit version snapshots. The engine still replays the whole selected rollout to produce the normal final recovered files and full evidence manifest.
+
+## 7. Recover Only Specific Paths
 
 When search prints candidate paths:
 
@@ -107,7 +137,7 @@ codex-recover recover <thread-id> \
 
 Path filters are comma-separated. They are useful for reducing zip size and avoiding unrelated recovered files.
 
-## 7. Recover Multiple Threads
+## 8. Recover Multiple Threads
 
 Comma-separated targets:
 
@@ -128,7 +158,7 @@ codex-recover recover --from-file threads.txt --include-children --out recovered
 
 Lines beginning with `#` are ignored.
 
-## 8. Use The Index For Fast Iteration
+## 9. Use The Index For Fast Iteration
 
 Build once:
 
@@ -158,7 +188,7 @@ codex-recover search "query terms" --reindex
 
 The index is disposable. Deleting `~/.cache/codex-recover/index.sqlite` does not delete recoverable data.
 
-## 9. Use `fzf` As A Selector
+## 10. Use `fzf` As A Selector
 
 `fzf` should select results, not rank them.
 
@@ -181,7 +211,7 @@ printf '%s\n' "$selected" | cut -f5-
 
 Review before executing any recovered command.
 
-## 10. Interpret Results
+## 11. Interpret Results
 
 `exact`:
 
@@ -203,7 +233,7 @@ A delete operation was proven.
 
 A command probably mutated files, but the parser cannot prove final bytes.
 
-## 11. Safe Review Loop
+## 12. Safe Review Loop
 
 Recommended review sequence:
 

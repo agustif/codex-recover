@@ -103,6 +103,235 @@ describe("reconstruct", () => {
     expect(result.unresolvedMutations).toHaveLength(1)
   })
 
+  test("captures timestamped file versions in maximal recovery mode", () => {
+    const rollout: ThreadRollout = {
+      thread,
+      parseErrors: [],
+      records: [
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 1,
+          timestamp: "2026-05-08T00:00:00.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: "call-add-version",
+            input: `*** Begin Patch
+*** Add File: versioned.ts
++old
+*** End Patch
+`
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 2,
+          timestamp: "2026-05-08T00:00:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: "call-add-version",
+            output: { output: "Success. Updated the following files:\nA versioned.ts" }
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 3,
+          timestamp: "2026-05-08T00:05:00.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: "call-update-version",
+            input: `*** Begin Patch
+*** Update File: versioned.ts
+@@
+-old
++new
+*** End Patch
+`
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 4,
+          timestamp: "2026-05-08T00:05:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: "call-update-version",
+            output: { output: "Success. Updated the following files:\nM versioned.ts" }
+          }
+        }
+      ]
+    }
+
+    const result = reconstruct([thread], [rollout], {
+      captureVersions: true,
+      versionSinceMs: null,
+      versionUntilMs: null
+    })
+    expect(result.files[0]?.content).toBe("new\n")
+    expect(result.versions).toHaveLength(2)
+    expect(result.versions[0]?.operation).toBe("add")
+    expect(result.versions[0]?.content).toBe("old\n")
+    expect(result.versions[0]?.safeZipPath).toContain("versions/tmp/project/versioned.ts/0001-")
+    expect(result.versions[1]?.operation).toBe("update")
+    expect(result.versions[1]?.content).toBe("new\n")
+  })
+
+  test("filters maximal recovery versions by timestamp slice without changing final file replay", () => {
+    const rollout: ThreadRollout = {
+      thread,
+      parseErrors: [],
+      records: [
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 1,
+          timestamp: "2026-05-08T00:00:00.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: "call-slice-add",
+            input: `*** Begin Patch
+*** Add File: sliced.ts
++old
+*** End Patch
+`
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 2,
+          timestamp: "2026-05-08T00:00:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: "call-slice-add",
+            output: { output: "Success. Updated the following files:\nA sliced.ts" }
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 3,
+          timestamp: "2026-05-08T00:10:00.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: "call-slice-update",
+            input: `*** Begin Patch
+*** Update File: sliced.ts
+@@
+-old
++new
+*** End Patch
+`
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 4,
+          timestamp: "2026-05-08T00:10:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: "call-slice-update",
+            output: { output: "Success. Updated the following files:\nM sliced.ts" }
+          }
+        }
+      ]
+    }
+
+    const result = reconstruct([thread], [rollout], {
+      captureVersions: true,
+      versionSinceMs: Date.parse("2026-05-08T00:05:00.000Z"),
+      versionUntilMs: null
+    })
+    expect(result.files[0]?.content).toBe("new\n")
+    expect(result.versions).toHaveLength(1)
+    expect(result.versions[0]?.operation).toBe("update")
+    expect(result.versions[0]?.content).toBe("new\n")
+  })
+
+  test("records successful update-and-move versions under the moved path", () => {
+    const rollout: ThreadRollout = {
+      thread,
+      parseErrors: [],
+      records: [
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 1,
+          timestamp: "2026-05-08T00:00:00.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: "call-move-add",
+            input: `*** Begin Patch
+*** Add File: before.ts
++old
+*** End Patch
+`
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 2,
+          timestamp: "2026-05-08T00:00:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: "call-move-add",
+            output: { output: "Success. Updated the following files:\nA before.ts" }
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 3,
+          timestamp: "2026-05-08T00:05:00.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call",
+            name: "apply_patch",
+            call_id: "call-move-update",
+            input: `*** Begin Patch
+*** Update File: before.ts
+*** Move to: after.ts
+@@
+-old
++new
+*** End Patch
+`
+          }
+        },
+        {
+          rolloutPath: thread.rolloutPath,
+          lineNumber: 4,
+          timestamp: "2026-05-08T00:05:01.000Z",
+          type: "response_item",
+          payload: {
+            type: "custom_tool_call_output",
+            call_id: "call-move-update",
+            output: { output: "Success. Updated the following files:\nM before.ts => after.ts" }
+          }
+        }
+      ]
+    }
+
+    const result = reconstruct([thread], [rollout], {
+      captureVersions: true,
+      versionSinceMs: null,
+      versionUntilMs: null
+    })
+    expect(result.files.map((file) => file.path)).toEqual(["/tmp/project/after.ts"])
+    expect(result.files[0]?.content).toBe("new\n")
+    expect(result.versions.map((version) => version.path)).toEqual(["/tmp/project/before.ts", "/tmp/project/after.ts"])
+    expect(result.versions[1]?.safeZipPath).toContain("versions/tmp/project/after.ts/0001-")
+  })
+
   test("can replay patch-only updates against an explicit live base", () => {
     const rollout: ThreadRollout = {
       thread,

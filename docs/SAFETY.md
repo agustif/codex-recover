@@ -10,6 +10,7 @@ The CLI is designed around these invariants:
 - It writes recovery output to explicit zip paths.
 - It does not overwrite live recovered targets by default.
 - It separates exact content, partial content, patch-only evidence, deleted files, and unresolved mutations.
+- `recover --mode maximal` intentionally preserves more historical source bytes and patch text than compact mode. Treat maximal archives as the most sensitive output class.
 - It verifies recovered content hashes through `codex-recover verify`.
 
 ## Sensitive Artifacts

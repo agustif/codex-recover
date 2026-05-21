@@ -25,6 +25,7 @@ export interface DiscoverOptions {
 export interface RecoverOptions {
   readonly codexHome: string
   readonly outputPath: string
+  readonly mode: RecoveryMode
   readonly includeChildren: boolean
   readonly includeArchived: boolean
   readonly includeBackups: boolean
@@ -32,7 +33,11 @@ export interface RecoverOptions {
   readonly pathFilters: ReadonlyArray<string>
   readonly cwd?: string
   readonly useLiveBase: boolean
+  readonly versionSinceMs: number | null
+  readonly versionUntilMs: number | null
 }
+
+export type RecoveryMode = "compact" | "maximal"
 
 export interface SearchOptions {
   readonly codexHome: string
@@ -203,9 +208,31 @@ export interface RecoveredFile {
   readonly patchTexts: ReadonlyArray<string>
 }
 
+export interface RecoveredFileVersion {
+  readonly sequence: number
+  readonly versionIndex: number
+  readonly path: string
+  readonly safeZipPath: string | null
+  readonly status: RecoveredFile["status"]
+  readonly confidence: number
+  readonly threadId: string
+  readonly sourceRollout: string
+  readonly lineNumber: number
+  readonly timestamp: string | null
+  readonly callId: string
+  readonly toolName: string
+  readonly operation: string
+  readonly message: string
+  readonly sha256: string | null
+  readonly warnings: ReadonlyArray<string>
+  readonly content?: string
+  readonly patchText?: string
+}
+
 export interface RecoveryResult {
   readonly threads: ReadonlyArray<ThreadRecord>
   readonly files: ReadonlyArray<RecoveredFile>
+  readonly versions: ReadonlyArray<RecoveredFileVersion>
   readonly evidence: ReadonlyArray<EvidenceRecord>
   readonly parseErrors: ReadonlyArray<ParseErrorRecord>
   readonly unresolvedMutations: ReadonlyArray<EvidenceRecord>

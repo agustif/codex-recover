@@ -4,6 +4,7 @@ import type {
   EvidenceRecord,
   ParseErrorRecord,
   RecoveredFile,
+  RecoveredFileVersion,
   RecoveryResult,
   RecoverOptions,
   ThreadRecord,
@@ -27,7 +28,7 @@ import {
 } from "./shell-parser.ts"
 import { ThreadIndex } from "./thread-index.ts"
 import type { DecodeError, StoreError } from "./errors.ts"
-import { sha256Text, safeZipPathForFile, unique } from "./utils.ts"
+import { sha256Text, safeZipPathForFile, safeZipPathForVersion, unique } from "./utils.ts"
 
 export class RecoveryEngine extends Context.Service<RecoveryEngine, {
   readonly recover: (options: RecoverOptions) => Effect.Effect<RecoveryResult, StoreError | DecodeError, ThreadIndex | RolloutReader>
@@ -62,7 +63,15 @@ export const RecoveryEngineLive = Layer.effect(RecoveryEngine)(
         rollouts.push(rollout)
       }
           const liveBases = options.useLiveBase ? yield* readLiveBases(collectLiveBaseCandidates(threads, rollouts), fs) : new Map()
-          return filterRecoveryResult(reconstruct(threads, rollouts, { liveBases }), options.pathFilters)
+          return filterRecoveryResult(
+            reconstruct(threads, rollouts, {
+              liveBases,
+              captureVersions: options.mode === "maximal",
+              versionSinceMs: options.versionSinceMs,
+              versionUntilMs: options.versionUntilMs
+            }),
+            options.pathFilters
+          )
         })
     }
   })
@@ -153,6 +162,104 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 interface ReconstructOptions {
   readonly liveBases: ReadonlyMap<string, string>
+  readonly captureVersions: boolean
+  readonly versionSinceMs: number | null
+  readonly versionUntilMs: number | null
+}
+
+type ReconstructInputOptions = Partial<ReconstructOptions>
+
+interface VersionRecordInput {
+  readonly path: string
+  readonly status: RecoveredFile["status"]
+  readonly confidence: number
+  readonly thread: ThreadRecord
+  readonly call: ToolCallRecord
+  readonly operation: string
+  readonly message: string
+  readonly warnings?: ReadonlyArray<string>
+  readonly content?: string
+  readonly patchText?: string
+}
+
+type RecordVersion = (input: VersionRecordInput) => void
+
+const defaultReconstructOptions: ReconstructOptions = {
+  liveBases: new Map(),
+  captureVersions: false,
+  versionSinceMs: null,
+  versionUntilMs: null
+}
+
+const normalizeReconstructOptions = (options: ReconstructInputOptions): ReconstructOptions => ({
+  liveBases: options.liveBases ?? defaultReconstructOptions.liveBases,
+  captureVersions: options.captureVersions ?? defaultReconstructOptions.captureVersions,
+  versionSinceMs: options.versionSinceMs ?? defaultReconstructOptions.versionSinceMs,
+  versionUntilMs: options.versionUntilMs ?? defaultReconstructOptions.versionUntilMs
+})
+
+const timestampMs = (timestamp: string | null): number | null => {
+  if (timestamp === null) {
+    return null
+  }
+  const parsed = Date.parse(timestamp)
+  return Number.isNaN(parsed) ? null : parsed
+}
+
+const isInsideVersionSlice = (call: ToolCallRecord, options: ReconstructOptions): boolean => {
+  if (options.versionSinceMs === null && options.versionUntilMs === null) {
+    return true
+  }
+  const parsed = timestampMs(call.timestamp)
+  if (parsed === null) {
+    return false
+  }
+  if (options.versionSinceMs !== null && parsed < options.versionSinceMs) {
+    return false
+  }
+  return options.versionUntilMs === null || parsed <= options.versionUntilMs
+}
+
+const createVersionRecorder = (
+  versions: Array<RecoveredFileVersion>,
+  versionCounts: Map<string, number>,
+  options: ReconstructOptions
+): RecordVersion => {
+  if (!options.captureVersions) {
+    return () => {}
+  }
+
+  return (input) => {
+    if (!isInsideVersionSlice(input.call, options)) {
+      return
+    }
+    const versionIndex = (versionCounts.get(input.path) ?? 0) + 1
+    versionCounts.set(input.path, versionIndex)
+    const safeZipPath =
+      input.content === undefined
+        ? null
+        : safeZipPathForVersion(input.path, versionIndex, input.call.timestamp, input.call.lineNumber, input.operation)
+    versions.push({
+      sequence: versions.length + 1,
+      versionIndex,
+      path: input.path,
+      safeZipPath,
+      status: input.status,
+      confidence: input.confidence,
+      threadId: input.thread.id,
+      sourceRollout: input.thread.rolloutPath,
+      lineNumber: input.call.lineNumber,
+      timestamp: input.call.timestamp,
+      callId: input.call.callId,
+      toolName: input.call.name,
+      operation: input.operation,
+      message: input.message,
+      sha256: input.content === undefined ? null : sha256Text(input.content),
+      warnings: input.warnings ?? [],
+      ...(input.content === undefined ? {} : { content: input.content }),
+      ...(input.patchText === undefined ? {} : { patchText: input.patchText })
+    })
+  }
 }
 
 const collectLiveBaseCandidates = (
@@ -246,6 +353,23 @@ const evidence = (
   message
 })
 
+const moveStateAfterSuccessfulUpdate = (
+  states: Map<string, FileState>,
+  state: FileState,
+  fromPath: string,
+  moveTo: string | undefined,
+  baseCwd: string
+): string => {
+  if (moveTo === undefined) {
+    return fromPath
+  }
+  const moveToPath = resolveRecoveredPath(moveTo, baseCwd)
+  states.delete(fromPath)
+  state.path = moveToPath
+  states.set(moveToPath, state)
+  return moveToPath
+}
+
 const applyOperation = (
   states: Map<string, FileState>,
   evidenceRecords: Array<EvidenceRecord>,
@@ -255,6 +379,7 @@ const applyOperation = (
   operationPatchText: string,
   operationIndex: number,
   baseCwd: string,
+  recordVersion: RecordVersion,
   options: ReconstructOptions
 ) => {
   const parsed = parseApplyPatch(operationPatchText)
@@ -277,6 +402,16 @@ const applyOperation = (
       state.operations.push(`add:${call.callId}:${operationIndex}`)
       state.lastLine = call.lineNumber
       evidenceRecords.push(evidence(thread, call, operationPath, "add", "exact", 1, "exact Add File content"))
+      recordVersion({
+        path: operationPath,
+        status: "exact",
+        confidence: 1,
+        thread,
+        call,
+        operation: "add",
+        message: "exact Add File content",
+        content: operation.content
+      })
       continue
     }
 
@@ -289,6 +424,15 @@ const applyOperation = (
       state.operations.push(`delete:${call.callId}:${operationIndex}`)
       state.lastLine = call.lineNumber
       evidenceRecords.push(evidence(thread, call, operationPath, "delete", "deleted", 1, "exact Delete File operation"))
+      recordVersion({
+        path: operationPath,
+        status: "deleted",
+        confidence: 1,
+        thread,
+        call,
+        operation: "delete",
+        message: "exact Delete File operation"
+      })
       continue
     }
 
@@ -305,13 +449,18 @@ const applyOperation = (
         state.content = applied.content
         state.status = "exact"
         state.confidence = Math.max(state.confidence, 1)
+        const versionPath = moveStateAfterSuccessfulUpdate(states, state, operationPath, operation.moveTo, baseCwd)
         evidenceRecords.push(evidence(thread, call, operationPath, "update", "exact", 1, "update replayed against known content"))
-        if (operation.moveTo !== undefined) {
-          const moveToPath = resolveRecoveredPath(operation.moveTo, baseCwd)
-          states.delete(operationPath)
-          state.path = moveToPath
-          states.set(moveToPath, state)
-        }
+        recordVersion({
+          path: versionPath,
+          status: "exact",
+          confidence: 1,
+          thread,
+          call,
+          operation: "update",
+          message: "update replayed against known content",
+          content: state.content
+        })
         continue
       }
       state.warnings.push(applied.message)
@@ -325,13 +474,19 @@ const applyOperation = (
         state.status = "exact"
         state.confidence = Math.max(state.confidence, 0.9)
         state.warnings.push("used current live disk content as patch base; verify if the live file drifted after the conversation")
+        const versionPath = moveStateAfterSuccessfulUpdate(states, state, operationPath, operation.moveTo, baseCwd)
         evidenceRecords.push(evidence(thread, call, operationPath, "update-live-base", "exact", 0.9, "update replayed against current live disk content"))
-        if (operation.moveTo !== undefined) {
-          const moveToPath = resolveRecoveredPath(operation.moveTo, baseCwd)
-          states.delete(operationPath)
-          state.path = moveToPath
-          states.set(moveToPath, state)
-        }
+        recordVersion({
+          path: versionPath,
+          status: "exact",
+          confidence: 0.9,
+          thread,
+          call,
+          operation: "update-live-base",
+          message: "update replayed against current live disk content",
+          warnings: ["used current live disk content as patch base; verify if the live file drifted after the conversation"],
+          content: state.content
+        })
         continue
       }
       state.warnings.push(`live-base replay failed: ${applied.message}`)
@@ -357,6 +512,17 @@ const applyOperation = (
     if (missingExactBase) {
       unresolved.push(record)
     }
+    recordVersion({
+      path: operationPath,
+      status: missingExactBase ? "patch_only" : "exact",
+      confidence: state.content === undefined ? 0.75 : missingExactBase ? 0.6 : 0.9,
+      thread,
+      call,
+      operation: "update",
+      message: record.message,
+      warnings: state.warnings,
+      patchText: operation.patchText
+    })
   }
 }
 
@@ -369,7 +535,8 @@ const applyShellWrite = (
   path: string,
   content: string,
   kind: "write" | "append",
-  index: number
+  index: number,
+  recordVersion: RecordVersion
 ) => {
   const state = fileState(states, path)
   state.threadIds.add(thread.id)
@@ -381,6 +548,16 @@ const applyShellWrite = (
     state.content = content
     state.operations.push(`shell-write:${call.callId}:${index}`)
     evidenceRecords.push(evidence(thread, call, path, "shell-write", "exact", 1, "exact shell heredoc write"))
+    recordVersion({
+      path,
+      status: "exact",
+      confidence: 1,
+      thread,
+      call,
+      operation: "shell-write",
+      message: "exact shell heredoc write",
+      content
+    })
     return
   }
 
@@ -390,6 +567,16 @@ const applyShellWrite = (
     state.confidence = Math.max(state.confidence, 1)
     state.content = `${state.content}${content}`
     evidenceRecords.push(evidence(thread, call, path, "shell-append", "exact", 1, "exact shell append replayed against known content"))
+    recordVersion({
+      path,
+      status: "exact",
+      confidence: 1,
+      thread,
+      call,
+      operation: "shell-append",
+      message: "exact shell append replayed against known content",
+      content: state.content
+    })
     return
   }
 
@@ -399,6 +586,16 @@ const applyShellWrite = (
   const record = evidence(thread, call, path, "shell-append", "partial", 0.6, "append content known; prior file content missing")
   evidenceRecords.push(record)
   unresolved.push(record)
+  recordVersion({
+    path,
+    status: "partial",
+    confidence: 0.6,
+    thread,
+    call,
+    operation: "shell-append",
+    message: "append content known; prior file content missing",
+    content
+  })
 }
 
 const applyShellRead = (
@@ -408,7 +605,8 @@ const applyShellRead = (
   call: ToolCallRecord,
   path: string,
   output: string,
-  kind: "exact_read" | "partial_read"
+  kind: "exact_read" | "partial_read",
+  recordVersion: RecordVersion
 ) => {
   const state = fileState(states, path)
   state.threadIds.add(thread.id)
@@ -422,6 +620,16 @@ const applyShellRead = (
     }
     state.operations.push(`read-exact:${call.callId}`)
     evidenceRecords.push(evidence(thread, call, path, "read-exact", "exact", 0.85, "exact command output from full-file read"))
+    recordVersion({
+      path,
+      status: "exact",
+      confidence: 0.85,
+      thread,
+      call,
+      operation: "read-exact",
+      message: "exact command output from full-file read",
+      content: output
+    })
     return
   }
 
@@ -432,6 +640,16 @@ const applyShellRead = (
   }
   state.operations.push(`read-partial:${call.callId}`)
   evidenceRecords.push(evidence(thread, call, path, "read-partial", "partial", 0.6, "partial command output observed"))
+  recordVersion({
+    path,
+    status: "partial",
+    confidence: 0.6,
+    thread,
+    call,
+    operation: "read-partial",
+    message: "partial command output observed",
+    content: output
+  })
 }
 
 const applyShellMutationIntent = (
@@ -444,13 +662,23 @@ const applyShellMutationIntent = (
   operation: string,
   confidence: number,
   message: string,
-  index: number
+  index: number,
+  recordVersion: RecordVersion
 ) => {
   const record = evidence(thread, call, intentPath, operation, "unresolved", confidence, message)
   evidenceRecords.push(record)
   unresolved.push(record)
 
   if (intentPath === "(shell)") {
+    recordVersion({
+      path: intentPath,
+      status: "unresolved",
+      confidence,
+      thread,
+      call,
+      operation,
+      message
+    })
     return
   }
 
@@ -464,14 +692,28 @@ const applyShellMutationIntent = (
     state.status = "unresolved"
     state.confidence = Math.max(state.confidence, confidence)
   }
+  recordVersion({
+    path: intentPath,
+    status: "unresolved",
+    confidence,
+    thread,
+    call,
+    operation,
+    message,
+    warnings: [message]
+  })
 }
 
 export const reconstruct = (
   threads: ReadonlyArray<ThreadRecord>,
   rollouts: ReadonlyArray<ThreadRollout>,
-  options: ReconstructOptions = { liveBases: new Map() }
+  inputOptions: ReconstructInputOptions = {}
 ): RecoveryResult => {
+  const options = normalizeReconstructOptions(inputOptions)
   const states = new Map<string, FileState>()
+  const versions: Array<RecoveredFileVersion> = []
+  const versionCounts = new Map<string, number>()
+  const recordVersion = createVersionRecorder(versions, versionCounts, options)
   const evidenceRecords: Array<EvidenceRecord> = []
   const unresolvedMutations: Array<EvidenceRecord> = []
   const parseErrors: Array<ParseErrorRecord> = []
@@ -501,7 +743,18 @@ export const reconstruct = (
         }
         const writes = extractShellWrites(exec.cmd, exec.workdir)
         writes.forEach((write, index) => {
-          applyShellWrite(states, evidenceRecords, unresolvedMutations, thread, call, write.path, write.content, write.kind, index)
+          applyShellWrite(
+            states,
+            evidenceRecords,
+            unresolvedMutations,
+            thread,
+            call,
+            write.path,
+            write.content,
+            write.kind,
+            index,
+            recordVersion
+          )
         })
         let observedRead = false
         if (result.rawOutput !== undefined) {
@@ -512,7 +765,7 @@ export const reconstruct = (
               evidenceRecords.push(evidence(thread, call, read.path, "read-empty", "partial", 0.2, "partial read produced no captured bytes"))
               continue
             }
-            applyShellRead(states, evidenceRecords, thread, call, read.path, commandOutput.output, read.kind)
+            applyShellRead(states, evidenceRecords, thread, call, read.path, commandOutput.output, read.kind, recordVersion)
             observedRead = true
           } else if (read !== null && commandOutput.truncated) {
             const record = evidence(thread, call, read.path, "read-truncated", "partial", 0.4, "read output was truncated by the tool transcript")
@@ -535,7 +788,8 @@ export const reconstruct = (
               intent.operation,
               intent.confidence,
               intent.relatedPath === undefined ? intent.message : `${intent.message}; related path: ${intent.relatedPath}`,
-              index
+              index,
+              recordVersion
             )
           })
       } else {
@@ -546,7 +800,18 @@ export const reconstruct = (
           continue
         }
         patchInputs.forEach((patchInput, index) => {
-          applyOperation(states, evidenceRecords, unresolvedMutations, thread, call, patchInput, index, exec?.workdir ?? thread.cwd, options)
+          applyOperation(
+            states,
+            evidenceRecords,
+            unresolvedMutations,
+            thread,
+            call,
+            patchInput,
+            index,
+            exec?.workdir ?? thread.cwd,
+            recordVersion,
+            options
+          )
         })
       }
     }
@@ -569,6 +834,7 @@ export const reconstruct = (
   return {
     threads,
     files,
+    versions,
     evidence: evidenceRecords,
     parseErrors,
     unresolvedMutations
@@ -585,6 +851,7 @@ export const filterRecoveryResult = (result: RecoveryResult, pathFilters: Readon
   return {
     ...result,
     files,
+    versions: result.versions.filter((version) => selectedPaths.has(version.path) || matchesPathFilters(version.path, pathFilters)),
     evidence: result.evidence.filter(keepEvidence),
     unresolvedMutations: result.unresolvedMutations.filter(keepEvidence)
   }

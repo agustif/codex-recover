@@ -2,7 +2,18 @@ import { BunServices } from "@effect/platform-bun"
 import { Console, Effect, Layer } from "effect"
 import * as FileSystem from "effect/FileSystem"
 import { Argument, Command, Flag } from "effect/unstable/cli"
-import type { DiscoverOptions, IndexBuildResult, IndexOptions, IndexStats, RecoveryResult, RecoverOptions, SearchOptions, SearchResult, ThreadRecord } from "./domain.ts"
+import type {
+  DiscoverOptions,
+  IndexBuildResult,
+  IndexOptions,
+  IndexStats,
+  RecoveryMode,
+  RecoveryResult,
+  RecoverOptions,
+  SearchOptions,
+  SearchResult,
+  ThreadRecord
+} from "./domain.ts"
 import { CliError } from "./errors.ts"
 import { HistoryIndex, HistoryIndexLive } from "./history-index.ts"
 import { RecoveryEngine, RecoveryEngineLive } from "./recover.ts"
@@ -57,18 +68,24 @@ const toRecoverOptions = (config: {
   readonly includeChildren: boolean
   readonly targets: ReadonlyArray<string>
   readonly out: string
+  readonly mode: RecoveryMode
   readonly paths: string
   readonly cwd: string
   readonly useLiveBase: boolean
+  readonly versionSinceMs: number | null
+  readonly versionUntilMs: number | null
 }): RecoverOptions => ({
   codexHome: expandHome(config.codexHome),
   outputPath: expandHome(config.out),
+  mode: config.mode,
   includeChildren: config.includeChildren,
   includeArchived: !config.noArchived,
   includeBackups: !config.noBackups,
   targets: config.targets.map(expandHome),
   pathFilters: splitList(config.paths).map(expandHome),
   useLiveBase: config.useLiveBase,
+  versionSinceMs: config.versionSinceMs,
+  versionUntilMs: config.versionUntilMs,
   ...(nonEmpty(config.cwd) === undefined ? {} : { cwd: expandHome(config.cwd) })
 })
 
@@ -116,6 +133,27 @@ const toIndexOptions = (config: {
 
 const splitList = (value: string): ReadonlyArray<string> =>
   value.split(",").map((item) => item.trim()).filter((item) => item.length > 0)
+
+const parseRecoveryMode = (value: string): RecoveryMode | null =>
+  value === "compact" || value === "maximal" ? value : null
+
+const parseOptionalTimestamp = (flagName: string, value: string): Effect.Effect<number | null, CliError> => {
+  const trimmed = value.trim()
+  if (trimmed.length === 0) {
+    return Effect.succeed(null)
+  }
+  const parsed = Date.parse(trimmed)
+  return Number.isNaN(parsed)
+    ? Effect.fail(new CliError({ message: `--${flagName} must be a parseable timestamp, got ${value}` }))
+    : Effect.succeed(parsed)
+}
+
+const validateRecoveryMode = (value: string): Effect.Effect<RecoveryMode, CliError> => {
+  const mode = parseRecoveryMode(value)
+  return mode === null
+    ? Effect.fail(new CliError({ message: `--mode must be compact or maximal, got ${value}` }))
+    : Effect.succeed(mode)
+}
 
 const collectTargets = (
   positionalTarget: string,
@@ -249,6 +287,7 @@ const recoverySummary = (outputPath: string, result: RecoveryResult): string => 
     `Wrote ${outputPath}`,
     `Threads: ${result.threads.length}`,
     `Files: ${result.files.length}`,
+    `Version snapshots: ${result.versions.length}`,
     `Exact: ${exact}`,
     `Partial: ${partial}`,
     `Patch-only: ${patchOnly}`,
@@ -262,6 +301,7 @@ const recoveryJsonSummary = (outputPath: string, result: RecoveryResult): Record
   outputPath,
   threads: result.threads.length,
   files: result.files.length,
+  versions: result.versions.length,
   exact: result.files.filter((file) => file.status === "exact").length,
   partial: result.files.filter((file) => file.status === "partial").length,
   patchOnly: result.files.filter((file) => file.status === "patch_only").length,
@@ -520,7 +560,10 @@ const explainPathCommand = Command.make(
         ...config,
         targets,
         paths: config.path,
-        out: ""
+        out: "",
+        mode: "compact",
+        versionSinceMs: null,
+        versionUntilMs: null
       })
       const result = yield* engine.recover(options)
       yield* failIfNoThreads(config.target, result.threads)
@@ -548,8 +591,11 @@ const recoverCommand = Command.make(
     targets: Flag.string("targets").pipe(Flag.withDefault("")),
     fromFile: Flag.string("from-file").pipe(Flag.withDefault("")),
     out: Flag.string("out").pipe(Flag.withDefault(defaultOutputPath())),
+    mode: Flag.string("mode").pipe(Flag.withDefault("compact")),
     includeChildren: Flag.boolean("include-children"),
     paths: Flag.string("paths").pipe(Flag.withDefault("")),
+    since: Flag.string("since").pipe(Flag.withDefault("")),
+    until: Flag.string("until").pipe(Flag.withDefault("")),
     useLiveBase: Flag.boolean("use-live-base"),
     json: commonOptions.json
   },
@@ -562,7 +608,16 @@ const recoverCommand = Command.make(
       if (targets.length === 0) {
         return yield* Effect.fail(new CliError({ message: "recover requires a target, --targets, or --from-file" }))
       }
-      const options = toRecoverOptions({ ...config, targets })
+      const mode = yield* validateRecoveryMode(config.mode)
+      const versionSinceMs = yield* parseOptionalTimestamp("since", config.since)
+      const versionUntilMs = yield* parseOptionalTimestamp("until", config.until)
+      if (mode === "compact" && (versionSinceMs !== null || versionUntilMs !== null)) {
+        return yield* Effect.fail(new CliError({ message: "--since and --until require --mode maximal because compact mode does not write version snapshots" }))
+      }
+      if (versionSinceMs !== null && versionUntilMs !== null && versionUntilMs < versionSinceMs) {
+        return yield* Effect.fail(new CliError({ message: "--until must be greater than or equal to --since" }))
+      }
+      const options = toRecoverOptions({ ...config, targets, mode, versionSinceMs, versionUntilMs })
       const result = yield* engine.recover(options)
       yield* failIfNoThreads(targets.join(", "), result.threads)
       yield* writer.write(options.outputPath, result)

@@ -10,6 +10,7 @@ It treats Codex rollout JSONL as the canonical source of truth. SQLite FTS/BM25 
 - Effect stack: `effect@4.0.0-beta.64`, `@effect/platform-bun@4.0.0-beta.64`, `effect/unstable/cli`
 - Implemented commands: `discover`, `search`, `index build`, `index sync`, `index stats`, `index watch`, `inspect`, `explain-path`, `recover`, `verify`, `doctor`
 - Recovery output: zip archive with recovered files, patches, manifests, evidence, parse errors, and unresolved mutations
+- Recovery modes: default compact final-state archives and `--mode maximal` archives with timestamped version snapshots
 - Current safety posture: no writes to `~/.codex`; no live file overwrites; recovery artifacts are written only to explicit zip paths
 
 ## Install
@@ -65,6 +66,13 @@ codex-recover recover <thread-id> --include-children --use-live-base --out recov
 codex-recover verify recovered-<thread-id>.zip
 ```
 
+When later edits may have overwritten the version you want, recover the full timeline:
+
+```bash
+codex-recover recover <thread-id> --include-children --mode maximal --out recovered-maximal.zip
+codex-recover recover <thread-id> --mode maximal --since 2026-05-21T02:20:00Z --until 2026-05-21T02:40:00Z --out recovered-slice.zip
+```
+
 If search prints candidate paths, recover only those paths:
 
 ```bash
@@ -111,6 +119,8 @@ Recovery:
 - Supports multiple targets through `--targets` or `--from-file`.
 - Supports path-scoped recovery through `--paths`.
 - Supports live-base patch replay through `--use-live-base` when patch context matches current disk bytes.
+- Supports `--mode maximal` to preserve every recoverable content snapshot and patch-only mutation in `manifest/versions.json` and `versions/`.
+- Supports `--since` and `--until` with maximal mode to slice version snapshots by tool-call timestamp while still replaying the full final file state.
 
 Verification:
 
@@ -128,7 +138,7 @@ codex-recover index stats [--json]
 codex-recover index watch [--scan-limit 10000] [--interval-seconds 15] [--quiet]
 codex-recover inspect <thread-id-or-rollout-path> [--json]
 codex-recover explain-path <thread-id-or-rollout-path> path/to/file.ts [--include-children] [--use-live-base] [--json]
-codex-recover recover [<target>] [--targets a,b] [--from-file threads.txt] [--paths a,b] [--include-children] [--use-live-base] --out recovered.zip
+codex-recover recover [<target>] [--targets a,b] [--from-file threads.txt] [--paths a,b] [--include-children] [--use-live-base] [--mode compact|maximal] [--since timestamp] [--until timestamp] --out recovered.zip
 codex-recover verify recovered.zip [--json]
 codex-recover doctor [--json]
 ```
@@ -177,6 +187,7 @@ README.md
 manifest/
   threads.json
   files.json
+  versions.json
   evidence.jsonl
   parse-errors.jsonl
   unresolved-mutations.jsonl
@@ -184,7 +195,10 @@ recovered/
   exact/
   partial/
 patches/
+versions/
 ```
+
+`--mode compact` is the default and keeps the archive focused on the best final state per path plus all patch evidence. `--mode maximal` additionally writes timestamped snapshots under `versions/<safe-path>/` and records every version in `manifest/versions.json`. Use maximal mode when the final file is not the version you want, when an agent later reverted useful work, or when you want the richest forensic archive before deciding what to restore.
 
 File statuses:
 

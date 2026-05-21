@@ -35,7 +35,6 @@ The CLI should preserve provenance for every claim.
 
 Planned but not implemented:
 
-- `--since` and `--until`
 - `--include-parents`
 - `--allow-outside-root`
 - manifest redaction modes
@@ -156,6 +155,7 @@ Compatibility support:
 8. Require successful status before claiming shell or patch mutations as exact.
 9. Replay patch updates only against known base content or explicit live base.
 10. Emit recovered files, patches, evidence, parse errors, and unresolved mutation records.
+11. In `--mode maximal`, also emit every recoverable version snapshot in tool-call order. Timestamp filters slice version snapshots only; final-state replay remains complete.
 
 Important safety rule: fuzzy title matching is allowed for search, not for recovery target resolution.
 
@@ -174,6 +174,7 @@ README.md
 manifest/
   threads.json
   files.json
+  versions.json
   evidence.jsonl
   parse-errors.jsonl
   unresolved-mutations.jsonl
@@ -182,6 +183,8 @@ recovered/
   partial/<safe-path>
 patches/
   <safe-path>/<index>.patch
+versions/
+  <safe-path>/<version>-<timestamp>-<operation>.<ext>
 ```
 
 `manifest/files.json` includes:
@@ -196,6 +199,26 @@ patches/
 - `warnings`
 - `sha256`
 - `patchTexts`
+
+`manifest/versions.json` includes:
+
+- `sequence`
+- `versionIndex`
+- `path`
+- `safeZipPath`
+- `status`
+- `confidence`
+- `threadId`
+- `sourceRollout`
+- `lineNumber`
+- `timestamp`
+- `callId`
+- `toolName`
+- `operation`
+- `message`
+- `sha256`
+- `warnings`
+- `patchText` when a patch-only version cannot be replayed
 
 `manifest/evidence.jsonl` includes:
 
@@ -237,6 +260,8 @@ codex-recover explain-path <thread-id> src/app.ts --include-children --use-live-
 codex-recover recover <thread-id> --out recovered.zip
 codex-recover recover <thread-id> --include-children --use-live-base --out recovered.zip
 codex-recover recover <thread-id> --paths 'src/a.ts,src/b.ts' --out recovered-paths.zip
+codex-recover recover <thread-id> --mode maximal --out recovered-maximal.zip
+codex-recover recover <thread-id> --mode maximal --since 2026-05-21T02:20:00Z --until 2026-05-21T02:40:00Z --out recovered-slice.zip
 codex-recover recover --targets <thread-a>,<thread-b> --out recovered-many.zip
 codex-recover recover --from-file threads.txt --include-children --out recovered-from-file.zip
 

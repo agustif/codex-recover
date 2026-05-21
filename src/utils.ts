@@ -26,6 +26,29 @@ export const safeZipPathForFile = (status: string, filePath: string): string =>
     ? `recovered/${status}/${safeZipSegment(filePath)}`
     : `${status}/${safeZipSegment(filePath)}`
 
+const safeTimelineStamp = (timestamp: string | null, lineNumber: number): string =>
+  safeZipSegment(timestamp === null ? `line-${lineNumber}` : timestamp.replace(/[:.]/g, "-"))
+
+const extensionForZipPath = (filePath: string): string => {
+  const basename = path.posix.basename(safeZipSegment(filePath))
+  const extension = path.posix.extname(basename)
+  return extension.length === 0 ? ".txt" : extension
+}
+
+export const safeZipPathForVersion = (
+  filePath: string,
+  versionIndex: number,
+  timestamp: string | null,
+  lineNumber: number,
+  operation: string
+): string => {
+  const paddedIndex = String(versionIndex).padStart(4, "0")
+  const stamp = safeTimelineStamp(timestamp, lineNumber)
+  const safeOperation = safeZipSegment(operation).replaceAll("/", "_")
+  const extension = extensionForZipPath(filePath)
+  return `versions/${safeZipSegment(filePath)}/${paddedIndex}-${stamp}-${safeOperation}${extension}`
+}
+
 export const unique = <A>(values: Iterable<A>): ReadonlyArray<A> => Array.from(new Set(values))
 
 export const maybeString = (value: unknown): string | null => (typeof value === "string" ? value : null)
